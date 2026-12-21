@@ -1,2 +1,5 @@
 bola
+bola_graphique
+BolaGraphique.exe
 *.o
+raylib/
