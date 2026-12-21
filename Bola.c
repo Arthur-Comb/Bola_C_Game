@@ -28,6 +28,8 @@ int a=0;
 
 int main()
 {
+    srand(time(NULL)); // initialiser le generateur aleatoire UNE SEULE FOIS pour tout le programme
+
 
 
 //fond blanc
@@ -135,7 +137,6 @@ menu: // label permettant de retourner au menu
 
 
 
-        srand(time(NULL)); // initialiser la fonction al�aoitre
 
         for ( i=0 ; i <TAILLE_L ; i++ ) // on se d�place dans le tableau
         {
@@ -216,7 +217,9 @@ menu: // label permettant de retourner au menu
             }
 
 
-            COMPARAISON_SCORE (tab2, &score_total, &k);
+            // La permutation est valide : COMPARAISON_SCORE vient deja de marquer
+            // les boules et de compter les points. On ne la rappelle PAS ici
+            // (sinon le score serait compte deux fois) : on fait tomber les boules.
             while (k == 1) // si il y a un alignement
         {
             BOULE_TOMBE(tab2, tab1);
@@ -228,7 +231,8 @@ menu: // label permettant de retourner au menu
             time(&tarrivee);// temps � la fin de la boucle
             duree= difftime( tarrivee, tdepart); // nbrre de secondes ecoulees entre t1 et t2
 
-            printf("\n\nduree = %d", duree);
+            printf("\n\nvotre score est %d", score_total);
+            printf("\nduree = %d", duree);
         }
 
 
@@ -283,7 +287,6 @@ menu: // label permettant de retourner au menu
 
 
 
-        srand(time(NULL)); // initialiser la fonction al�aoitre
 
         for ( i=0 ; i <TAILLE_L ; i++ ) // on se d�place dans le tableau
         {
@@ -364,7 +367,9 @@ menu: // label permettant de retourner au menu
             }
 
 
-            COMPARAISON_SCORE (tab2, &score_total, &k);
+            // La permutation est valide : COMPARAISON_SCORE vient deja de marquer
+            // les boules et de compter les points. On ne la rappelle PAS ici
+            // (sinon le score serait compte deux fois) : on fait tomber les boules.
             while (k == 1) // si il y a un alignement
         {
             BOULE_TOMBE(tab2, tab1);
@@ -376,7 +381,8 @@ menu: // label permettant de retourner au menu
             time(&tarrivee);// temps � la fin de la boucle
             duree= difftime( tarrivee, tdepart); // nbrre de secondes ecoulees entre t1 et t2
 
-            printf("\n\nduree = %d", duree);
+            printf("\n\nvotre score est %d", score_total);
+            printf("\nduree = %d", duree);
         }
 
 
@@ -429,7 +435,6 @@ menu: // label permettant de retourner au menu
 
 
 
-        srand(time(NULL)); // initialiser la fonction al�aoitre
 
         for ( i=0 ; i <TAILLE_L ; i++ ) // on se d�place dans le tableau
         {
@@ -510,7 +515,9 @@ menu: // label permettant de retourner au menu
             }
 
 
-            COMPARAISON_SCORE (tab2, &score_total, &k);
+            // La permutation est valide : COMPARAISON_SCORE vient deja de marquer
+            // les boules et de compter les points. On ne la rappelle PAS ici
+            // (sinon le score serait compte deux fois) : on fait tomber les boules.
             while (k == 1) // si il y a un alignement
         {
             BOULE_TOMBE(tab2, tab1);
@@ -522,7 +529,8 @@ menu: // label permettant de retourner au menu
             time(&tarrivee);// temps � la fin de la boucle
             duree= difftime( tarrivee, tdepart); // nbrre de secondes ecoulees entre t1 et t2
 
-            printf("\n\nduree = %d", duree);
+            printf("\n\nvotre score est %d", score_total);
+            printf("\nduree = %d", duree);
         }
 
 
@@ -611,294 +619,122 @@ void AFF_TABLEAU (struct boule tab2[8][19])
 
 
 //-----------------       FONCTION COMPARAISON        --------------------------------------------
+//
+// La grille est "en quinconce" : une case (i, j) contient une boule seulement
+// si i + j est impair. Les autres cases sont des barres (symbole == 0).
+//
+//   - voisin horizontal  : (i, j+2)    -> direction "-"
+//   - voisin en haut a droite : (i-1, j+1) -> direction "/"
+//   - voisin en bas a droite  : (i+1, j+1) -> direction "\"
+//
+// Principe : pour chaque direction on parcourt les "series" de boules identiques
+// et on MARQUE (dans un tableau a part) celles qui forment une serie de 3 ou plus.
+// On ne touche a la grille qu'a la fin, une fois toutes les directions lues :
+// une boule qui fait partie de deux alignements (ex. horizontal + diagonal)
+// n'est donc comptee qu'une seule fois.
 
-void COMPARAISON_SCORE (struct boule tab2[8][19], int *score_total, int *k )
+#define ALIGNEMENT_MIN 3
+#define BOULE_DETRUITE '1'
+
+// Renvoie 1 si (i, j) est dans la grille ET contient une vraie boule.
+// C'est le SEUL endroit ou l'on verifie les bornes : toute lecture de tab2
+// passe par ici, donc plus de tab2[i][-1] ni de tab2[8][...].
+static int case_valide(struct boule tab2[TAILLE_L][TAILLE_C], int i, int j)
 {
-    // 1) ------------------COMPARAISON DES LIGNES------------------
-    int i,j;
-    i=0;
-    j=0;
-    int cpt=0;
-    int score1 = 0;
-    int score2 =0;
+    if (i < 0 || i >= TAILLE_L || j < 0 || j >= TAILLE_C)
+        return 0;                          // hors du tableau
+    if ((i + j) % 2 == 0)
+        return 0;                          // c'est une barre, pas une boule
+    if (tab2[i][j].symbole == 0 || tab2[i][j].symbole == BOULE_DETRUITE)
+        return 0;                          // case vide : ne s'aligne avec rien
+    return 1;
+}
 
-    *k = 0;
+// Parcourt TOUTES les series dans la direction (di, dj) et marque celles
+// de longueur >= ALIGNEMENT_MIN dans marque[][].
+static void parcourir_direction(struct boule tab2[TAILLE_L][TAILLE_C],
+                                int marque[TAILLE_L][TAILLE_C],
+                                int di, int dj)
+{
+    int i, j, n, longueur;
 
-    for ( i=0 ; i <TAILLE_L ; i++ ) //De la ligne 1 � 8 (dans notre affichage tableau)
-
+    for (i = 0; i < TAILLE_L; i++)
     {
-
-        if (i%2==0) //Si la ligne est impair dans notre affichage du tableau (pair +1)
+        for (j = 0; j < TAILLE_C; j++)
         {
-            char unnom = tab2[i][1].symbole; // unnom = le symbole que l'on va comparer aux suivants dans la ligne
-            int depart=1; //Commmence � la colonne 2
+            if (!case_valide(tab2, i, j))
+                continue;
 
+            // On ne demarre une serie que sur sa PREMIERE boule : si la case
+            // precedente (i-di, j-dj) contient le meme symbole, cette serie a
+            // deja ete comptee a partir de la case precedente.
+            if (case_valide(tab2, i - di, j - dj) &&
+                tab2[i - di][j - dj].symbole == tab2[i][j].symbole)
+                continue;
 
-            for (j=3; j<TAILLE_C; j=j+2) //De la colonne 4 � 18
+            // On avance tant que la case suivante existe et a le meme symbole.
+            // La derniere case de la ligne/diagonale est bien incluse.
+            longueur = 1;
+            while (case_valide(tab2, i + longueur * di, j + longueur * dj) &&
+                   tab2[i + longueur * di][j + longueur * dj].symbole == tab2[i][j].symbole)
             {
+                longueur++;
+            }
 
-
-
-                if (tab2[i][j].symbole == unnom && j<TAILLE_C-2) // Si les 2 syboles compar�s correspondent alors :
-                {
-                    cpt=j; //On continue d'avancer dans la ligne et on met en m�moire la colonne sur laquel on se d�place
-
-                }
-                else //Sinon
-                {
-                    if( (j- depart)/2 >= 3) //Si || la distance entre le 1er symbole que l'on compare et le dernier symbole � la suite|| est sup�rieur ou = � 3
-                    {
-                        *k = 1;
-                        //Alors
-                        for (j= depart ; j<cpt ; j=j+2) //on va de la case du 1er symbole au dernier symbole de m�me couleur
-                        {
-                            tab2[i][j].symbole = '1';  //On les remplace par des char 1
-                            score1 += 1;
-                        }
-
-
-                    }
-                    unnom = tab2[i][j].symbole; //On commence � comparer � partir du symbole suivant dans la ligne
-                    depart = j; // On change la m�moire de la colonne du prochain symbole compar� dans la ligne
-                }
+            if (longueur >= ALIGNEMENT_MIN)
+            {
+                for (n = 0; n < longueur; n++)       // n < longueur : exactement "longueur" boules
+                    marque[i + n * di][j + n * dj] = 1;
             }
         }
-        else // Si la ligne est pair dans notre affichage (impair +1)
-        {
-            char unnom = tab2[i][0].symbole; // On met en m�moire le symbole de la 1�re colonne
-            int depart=0; // On met en m�moire la colonne du 1er symbole (ici 1e colonne)
-
-            int cpt; //Initialisation d'un compteur
-            for (j=2; j<TAILLE_C; j=j+2) //De la colonne 3 � 19
-            {
-
-
-                if (tab2[i][j].symbole == unnom && j<TAILLE_C -2) //Si les 2 syboles compar�s correspondent alors :
-                {
-                    cpt=j; //On continue d'avancer dans la ligne et on met en m�moire la colonne sur laquel on se d�place
-
-                }
-                else//Sinon
-                {
-                    //Alors
-                    if((j- depart)/2 >= 3) //Si || la distance entre le 1er symbole que l'on compare et le dernier symbole � la suite|| est sup�rieur ou = � 3
-                    {
-                        *k = 1;
-                        for ( j=depart; j<=cpt; j=j+2) //on va de la case du 1er symbole au dernier symbole de m�me couleur
-                        {
-                            tab2[i][j].symbole = '1'; //On les remplace par des char '1'
-                            score2 += 1;
-                        }
-
-                    }
-                    unnom = tab2[i][j].symbole; // On commence � comparer � partir du symbole suivant dans la ligne
-                    depart = j;  // On change la m�moire de la colonne du prochain symbole compar� dans la ligne
-                }
-            }
-        }
-
     }
-    //printf("%d %d",score1,score2);
-    printf("\n\n\n Votre score l imp est : %d", score1);
-    printf("\n Votre score de l paire est : %d", score2);
+}
 
+// Une fonction par direction : plus lisible dans COMPARAISON_SCORE,
+// mais toutes reutilisent le meme parcours (pas de copier-coller).
+static void aligner_horizontal(struct boule tab2[TAILLE_L][TAILLE_C], int marque[TAILLE_L][TAILLE_C])
+{
+    parcourir_direction(tab2, marque, 0, 2);     // "-"
+}
 
+static void aligner_diagonale_montante(struct boule tab2[TAILLE_L][TAILLE_C], int marque[TAILLE_L][TAILLE_C])
+{
+    parcourir_direction(tab2, marque, -1, 1);    // "/"
+}
 
+static void aligner_diagonale_descendante(struct boule tab2[TAILLE_L][TAILLE_C], int marque[TAILLE_L][TAILLE_C])
+{
+    parcourir_direction(tab2, marque, 1, 1);     // "\"
+}
 
-    // 2) -----------------COMPARAISON DES DIAGONALES---------
+// Cherche tous les alignements de 3 boules ou plus.
+//  - *k vaut 1 s'il y en a au moins un, 0 sinon
+//  - les boules alignees sont remplacees par BOULE_DETRUITE ('1')
+//  - *score_total augmente de 1 par boule detruite (une seule fois par boule)
+void COMPARAISON_SCORE (struct boule tab2[TAILLE_L][TAILLE_C], int *score_total, int *k)
+{
+    int marque[TAILLE_L][TAILLE_C] = {{0}};   // tout a 0 : aucune boule marquee
+    int i, j;
+    int points = 0;
 
-    // a) Diagos : "/"
+    aligner_horizontal(tab2, marque);
+    aligner_diagonale_montante(tab2, marque);
+    aligner_diagonale_descendante(tab2, marque);
 
-    int diagonale = 0;
-    int departi;
-    int departj;
-    char unnom;
-    int score3 = 0;
-
-
-
-    for (diagonale = 0; diagonale <9 ; diagonale++) // De la diagonale 1 � 9 (diagonales orient�es du bas gauche � haut droite en partant de la diagonale en bas a droite mais seulement celle qui parte du bas du tableau)
+    for (i = 0; i < TAILLE_L; i++)
     {
-        j=diagonale * 2;
-        i = TAILLE_L - 1;
-        departi = i ;
-        departj = j;
-        unnom = tab2[i][j].symbole; // la case qu'on compare aux autres symbole
-        while(i >= 0 && j < TAILLE_C)
+        for (j = 0; j < TAILLE_C; j++)
         {
-            if (tab2[i][j].symbole == unnom && j != TAILLE_C-1 && i != 0 ) // Si dans les cases les symboles qu'on compare sont les m�me alors on avance dans le tableau
+            if (marque[i][j])
             {
-                //ici unnom c'est pour la diagonale
-                cpt=j;
+                tab2[i][j].symbole = BOULE_DETRUITE;
+                points++;
             }
-            else
-            {
-                if(/* (j- departj) >= 2 || */(abs(departj - j) >= 2 && (i == 0 || j== TAILLE_L -1))) // on determine une valeaur absolue car lorsque l'on se deplace en diagnoale on avance dans le n�gatif mais on veut que ce soit dans le positif
-                {
-                    *k = 1; //Il y au mois une comparaison qui existe (pour autoriser la permutation)
-                    i = departi;
-                    for (j= departj ; j<=cpt ; j++) //on se d�place en diagonale de la case de d�part � la case d'arriv�e en avancant de
-                    {
-                        tab2[i][j].symbole = '1';  //Transforme les cases en  char '1'
-                        i--;
-                        score3 += 1; //Calcul Score
-                    }
-
-                }
-                unnom = tab2[i][j].symbole; //On change le symbole que l'on va comaparer
-                departj = j; //Et les variables retenant les coordonn�es du symboles de d�part
-                departi = i;
-            }
-
-            i--; //On se d�place en diagonale
-            j++;
         }
     }
 
-
-
-    j = 3; //Cas sp�cifiques des 2 diagonales restantes et m�me algorithme que celui d'au dessus
-    cpt = 0;
-
-    for (diagonale = 0 ; diagonale < 2 ; diagonale ++)
-    {
-        i = 0;
-        departi = i;
-        departj = j;
-        unnom = tab2[i][j].symbole;
-
-        while (j != -1)
-        {
-            if (tab2[i][j].symbole == unnom && j != 0 && i != TAILLE_L -1) // Tkt ca marche
-            {
-                cpt = j;
-            }
-            else
-            {
-                if( abs(departj - j) >= 2 || (abs(departj - j) >= 2 && i == 0) )
-                {
-                    *k = 1;
-                    i = departi;
-                    for (j= departj ; j>=cpt ; j--) //on va de la case de d�part � la case d'arriv�e
-                    {
-                        tab2[i][j].symbole = '1';
-                        i++;
-                        score3 += 1;
-                    }
-                }
-                unnom = tab2[i][j].symbole;
-                departj = j;
-                departi = i;
-            }
-            j-- ;
-            i++;
-        }
-        j = 5;
-    }
-
-    printf("\n Votre score / est : %d", score3);
-
-    // b)  Diagos : "\"
-
-    diagonale = 0;
-    int score4 = 0;
-
-    for (diagonale = 9; diagonale >= 0 ; diagonale--) //m�me chose mais pour les diagonales de l'autre cot�s
-    {
-        j=diagonale * 2;
-        i = TAILLE_L - 1;
-        departi = i ;
-        departj = j;
-        unnom = tab2[i][j].symbole;
-        while(i >= 0 && j < TAILLE_C)
-        {
-            if (tab2[i][j].symbole == unnom && j != TAILLE_C-1 && i != 0) // Tkt ca marche
-            {
-                cpt=j;
-            }
-            else
-            {
-                if( abs(j- departj) >= 2 || (abs(departj - j) >= 2 && ((i == TAILLE_L-1) || (j == 0))))
-                {
-                    *k = 1;
-                    i = departi;
-                    for (j= departj ; j>= cpt ; j--) //on va de la case de d�part � la case d'arriv�e
-                    {
-                        tab2[i][j].symbole = '1';
-                        i--;
-                        score4 += 1;
-                    }
-
-
-                }
-                unnom = tab2[i][j].symbole;
-                departj = j;
-                departi = i;
-            }
-
-
-            i--; // on parcourt le tableau en diagnoale on monte dans les lignes et on se d�place vers la gauche dans les colonnes
-            j--;
-        }
-    }
-
-
-
-
-
-
-    j = 3;
-    cpt = 0;
-    for (diagonale = 2 ; diagonale <0 ; diagonale --)
-    {
-        i = 0;
-        departi = i;
-        departj = j;
-        unnom = tab2[i][j].symbole;
-        while (j != -1)
-        {
-
-            if (tab2[i][j].symbole == unnom && j != 0 && i != TAILLE_L -1) // Tkt ca marche
-            {
-                cpt = j;
-            }
-            else
-            {
-                if( abs(departj - j) >= 3 || (abs(departj - j) >= 2 && ((i == TAILLE_L-1) || (j == 0))))
-                {
-                    *k = 1;
-                    i = departi;
-                    for (j= departj ; j<=cpt ; j++) //on va de la case de d�part � la case d'arriv�e
-                    {
-                        tab2[i][j].symbole = '1';
-                        i++;
-                        score4 += 1;
-                    }
-
-
-                }
-                unnom = tab2[i][j].symbole;
-                departj = j;
-                departi = i;
-
-            }
-
-            j++ ;
-            i++;
-        }
-
-
-
-
-
-        j = 5;
-
-    }
-    printf("\n Votre score est : %d", score4);
-
-    *score_total += score1 + score2 + score3 + score4 ; // nouveau score total = ancien score total + score 1,2,3,4
-
-    printf("\n\n Votre score total est : %d\n", *score_total);
+    *k = (points > 0);
+    *score_total += points;
 
 }
 
@@ -934,7 +770,6 @@ void BOULE_TOMBE (  struct boule tab2[8][19], struct boule tab1[8][19])
                     AFF_TABLEAU(tab2);
                 }
                 //QUAND ON EST ARRIVE A UN BORD DU TABLEAU (EN HAUT ou A DROITE), ON FAIT APPARAITRE UNE NOUVELLE BOULE A LA PLACE DU VIDE
-                srand(time(NULL)); //Initialisation de la fonction al�atoire
                 tab2[lignetombe][colonnetombe] = tab1 [rand () %8][rand() %19]; //On tire une boule al�atoirement dans le tab1
                 fflush(stdin);
 
