@@ -1,15 +1,33 @@
+/*
+ * BOLA - jeu console de type "match-3" sur une grille en quinconce.
+ *
+ * Compilation :
+ *   Windows (MinGW / Code::Blocks) : gcc Bola.c -o Bola.exe
+ *   Linux / macOS                  : make        (ou cc Bola.c -o bola)
+ */
+
+#ifdef _WIN32
 #include <windows.h>
+#else
+#define _POSIX_C_SOURCE 200809L
+#include <time.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+#include <errno.h>
 #include <time.h>
-#include <string.h> // strcspn, strchr, strpbrk, memcpy
-#include <ctype.h>  // toupper, isspace
-#include <errno.h>  // errno (debordement de strtol)
 
 #define TAILLE_L 8
 #define TAILLE_C 19
-
-
+#define NB_NIVEAUX 3
+#ifndef DUREE_NIVEAU // modifiable a la compilation : -DDUREE_NIVEAU=30
+#define DUREE_NIVEAU 120 /* secondes par niveau */
+#endif
+#define FOND 15          /* fond blanc */
+#define TEXTE 0          /* texte noir */
+#define TAILLE_MESSAGE 160
 
 struct boule // assemblage de variable
 {
@@ -18,595 +36,383 @@ struct boule // assemblage de variable
 
 };
 
+/* resultat d'une partie */
+enum resultat { PARTIE_GAGNEE, PARTIE_PERDUE, PARTIE_ABANDONNEE };
+
+/* resultat de la saisie d'un coup */
+enum saisie { COUP_VALIDE, COUP_INVALIDE, COUP_SAUVEGARDER, COUP_QUITTER };
+
+/* objectif de points de chaque niveau (niveau 1 = case 0) */
+static const int OBJECTIFS[NB_NIVEAUX] = { 20, 40, 80 };
+
+/* 1 pendant la partie : les boules qui tombent sont animees */
+static int animation_active = 0;
+
+/* --- couche plateforme (Windows / Linux / macOS) --- */
 void COULEUR (int texte, int fond);
+void INIT_CONSOLE (void);
+void RESTAURER_CONSOLE (void);
+void EFFACER_ECRAN (void);
+void ATTENDRE_MS (int ms);
+void AFFICHER_SYMBOLE (int symbole);
+
+/* --- saisie --- */
 int lire_ligne(char *buffer, size_t taille);
 int lire_entier(const char *question, int min, int max);
 char lire_choix(const char *question, const char *choix_valides);
 int lire_nom_fichier(char *chemin, size_t taille);
+void ATTENDRE_ENTREE (void);
+enum saisie LIRE_COUP (int *l1, int *c1, int *l2, int *c2, char *message);
+
+/* --- jeu --- */
 void AFF_TABLEAU (struct boule tab2[8][19]);
+void AFF_ENTETE (int niveau, int score, int objectif, int temps_restant);
 int CHARGEMENT (struct boule tab2[8][19]);
 void SAUVEGARDE ( struct boule tab2[8][19]);
 void BOULE_TOMBE (  struct boule tab2[8][19], struct boule tab1[8][19]);
 void COMPARAISON_SCORE (struct boule tab2[8][19], int *score_total, int *k);
-void PERMUTATION (struct boule tab2[8][19], int *w, int *v, int *x, int *y,char *action);
-int a=0;
+void CREER_TABLEAU (struct boule tab1[8][19], struct boule tab2[8][19]);
+void ENLEVER_ALIGNEMENTS (struct boule tab2[8][19], struct boule tab1[8][19]);
+enum resultat jouer_niveau (int niveau, int objectif, int duree_max, struct boule grille_chargee[8][19]);
+void AFF_REGLES (void);
 
 
-int main()
+int main(void)
 {
-    srand(time(NULL)); // initialiser le generateur aleatoire UNE SEULE FOIS pour tout le programme
+    int choix;
+    int niveau;
+    int retour_menu;
+    enum resultat res;
 
+    struct boule grille[8][19];
+    int grille_chargee;
 
+    srand((unsigned) time(NULL)); // initialiser le generateur aleatoire UNE SEULE FOIS pour tout le programme
+    INIT_CONSOLE();
+    atexit(RESTAURER_CONSOLE); // remet les couleurs du terminal, meme si on quitte par Ctrl+D
 
-//fond blanc
-    COULEUR(12,15);
-    system("cls"); //effacer l ecran
-    COULEUR(0,15);
-
-    struct boule tab1[8][19] ;
-    struct boule tab2[8][19] ;
-    //int numcase;
-    int i,j;
-    char tabsymbole[]= {'\xA9','\xB6','\xF8','\x24','\x26','\x40','\x80','\xA5'};
-    int tabcouleur[]= {1,2,4,9,10,11,13,0};
-    int debut_barre = 0; // 0 ou 1 : colonne de la premiere barre de la ligne
-    int k = 0; //indicateur si la comparison est vraie =1 ou fausse =0
-    int score_total = 0;
-
-    time_t  tdepart = 0, tarrivee = 0; // 2 variable de temps
-    int duree = 0 ; // la duree sera calculee pendant la partie
-
-    int niveau = 0;
-
-
-menu: // label permettant de retourner au menu
-    //tab[i][j]=tabsymbole[numcase];
-    printf("\n   WELCOME TO BOLA GAME\n ");
-
-    int Menu1 = lire_entier("\n 1) LANCER UNE PARTIE\n 2) LIRE LES REGLES\n", 1, 2);
-    if (Menu1 == 2) //AFFICHER LES REGLES
+    for (;;) // menu principal
     {
-        printf("\nLa grille de jeu contient 8 lignes composees chacunes,alternativement, de 9 et 10 boules. \n\nPour jouer, le joueur doit selectionner deux boules qui se touchent.\n\nSi en les permutant, il se forme au moins une ligne (horizontale ou diagonale) de 3 boules de meme symbole,\n\nla permutation est acceptee. Toutes ces boules sont supprimees, \n\nles boules situees au-dessus dans la grille tombent et les cases vides sont remplies par d autres boules.");
-        Menu1 = lire_entier("\n\n\n 1) LANCER UNE PARTIE\n 2) LIRE LES REGLES\n", 1, 2);
-    }
+        EFFACER_ECRAN();
+        printf("\n   WELCOME TO BOLA GAME\n");
+        printf("\n 1) LANCER UNE PARTIE");
+        printf("\n 2) CHARGER UNE PARTIE");
+        printf("\n 3) LIRE LES REGLES");
+        printf("\n 4) QUITTER\n");
+        choix = lire_entier("\n Votre choix (1-4) : ", 1, 4);
 
-
-
-    if(Menu1 == 1)
-    {
-        niveau = lire_entier("1 : Niveau 1\n2 : Niveau 2\n3 : Niveau 3\n", 1, 3);
-
-        if(niveau == 1)
+        if (choix == 4)
         {
-
-
-        printf("CREATION DU TABLEAU, VEUILLEZ PATIENTER\n");
-        Sleep(600); //attendre 600 ms
-
-        for ( i=0 ; i <TAILLE_L ; i++ ) // tant qu'on pas remplie toute les colonnes
-        {
-
-
-            for (j=0; j<TAILLE_C; j++) // tant qu'on est pas arriv� jusqu'� la fin de la ligne
-
-                tab1[i][j].symbole = 0; // remplir par des 0
-
-
+            break;
         }
-
-        for ( i=0 ; i <TAILLE_L ; i++ ) // tant qu'on pas remplie toute les colonnes
-
+        if (choix == 3)
         {
-
-            for (j=0; j<TAILLE_C; j++)
-            {
-
-                // tant qu'on est pas arriv� jusqu'� la fin de la ligne
-
-                tab1[i][j].symbole=tabsymbole[i];
-
-                tab1[i][j].couleur=tabcouleur[i];
-
-            }
-
+            AFF_REGLES();
+            continue;
         }
-        //MELANGER LE TABLEAU
-
-
-
-
-        for ( i=0 ; i <TAILLE_L ; i++ ) // on se d�place dans le tableau
+        grille_chargee = 0;
+        if (choix == 2)
         {
-            for (j=0; j<TAILLE_C; j++)
+            grille_chargee = CHARGEMENT(grille);
+            if (!grille_chargee)
             {
-                tab2[i][j] = tab1 [rand () %8][rand () %19]; // prend un symbole al�atoire dans le tableau
+                ATTENDRE_ENTREE();
+                continue;
             }
         }
-        debut_barre = 0;
-        for(i=0; i<TAILLE_L; i++) // toute les barres valent 0
+
+        printf("\n Choisissez un niveau :\n");
+        for (niveau = 1; niveau <= NB_NIVEAUX; niveau++)
         {
-            for (j=debut_barre; j<19; j+=2)
-            {
-                tab2[i][j].symbole = 0;
-            }
-            debut_barre = (debut_barre+1)%2; // soit 0 ou 1 pour les lignes pair on commence � 0 et pour les imapirs � 1
+            printf(" %d) Niveau %d : %d points en %d secondes\n",
+                   niveau, niveau, OBJECTIFS[niveau-1], DUREE_NIVEAU);
         }
+        niveau = lire_entier("\n Votre choix (1-3) : ", 1, NB_NIVEAUX);
 
-        // TRAITEMENT DU TABLEAU CREER POUR QUE LE JOUEUR NE COMMENCE AVEC AUCUN ALIGEMENT
-
-        COMPARAISON_SCORE (tab2, &score_total, &k);
-
-        while (k == 1) //tant que la comparaison est vraie
-        {// cond
-            BOULE_TOMBE(tab2, tab1);
-            COMPARAISON_SCORE (tab2, &score_total, &k); // variables auxquelles ont fait appel //adresse du pointeur    //k verifie la comparaison
-        }
-        AFF_TABLEAU (tab2);
-
-        score_total = 0; //On r�initialise le score  du joueur � z�ro
-
-        int x = 0; // les coordonn�es nous permettant de faire la permutation inverse lorsque le joueur effectue une permutation non autoris�e
-        int y = 0;
-        int v = 0 ;
-        int w = 0;
-        char action;
-
-        duree=0;
-        time(&tdepart);
-
-
-        printf("\nvotre score est %d", score_total);
-        printf("\n\nduree = %d", duree);
-        system("PAUSE");
-
-        while ((score_total < 20) && (duree < 120)) //
+        retour_menu = 0;
+        while (!retour_menu) // on enchaine les parties jusqu'au retour au menu
         {
-
-            AFF_TABLEAU(tab2);
-
-            PERMUTATION (tab2, &w, &v, &x, &y,&action);
-            if(action=='Q'){
-                goto menu;
-            } // permutation de boules
-
-            struct boule tampon2;
-
-            COMPARAISON_SCORE (tab2, &score_total, &k); //on compare les aligements du tableau pour voir si la permutation  est bonne
-
-            while( k != 1) //tant que la pemrutation est fausse
+            res = jouer_niveau(niveau, OBJECTIFS[niveau-1], DUREE_NIVEAU,
+                               grille_chargee ? grille : NULL);
+            grille_chargee = 0; // "rejouer" repart d'une grille neuve
+            if (res == PARTIE_ABANDONNEE)
             {
-                tampon2= tab2[w][v];
-                tab2[w][v] =  tab2[x][y];
-                tab2[x][y] = tampon2;
-
-                AFF_TABLEAU (tab2);
-
-                printf("\nVotre pemutation n'engendre aucun n'alignement de 3 boules ou plus. \n Veuillez recommencer");
-
-                printf("votre score est %d", score_total);
-
-                PERMUTATION (tab2, &w, &v, &x, &y,&action);
-                if(action=='Q'){
-                goto menu;
-                }
-
-                COMPARAISON_SCORE (tab2, &score_total, &k);
-
+                break;
             }
 
-
-            // La permutation est valide : COMPARAISON_SCORE vient deja de marquer
-            // les boules et de compter les points. On ne la rappelle PAS ici
-            // (sinon le score serait compte deux fois) : on fait tomber les boules.
-            while (k == 1) // si il y a un alignement
-        {
-            BOULE_TOMBE(tab2, tab1);
-            COMPARAISON_SCORE (tab2, &score_total, &k);
-        }
-
-
-
-            time(&tarrivee);// temps � la fin de la boucle
-            duree= difftime( tarrivee, tdepart); // nbrre de secondes ecoulees entre t1 et t2
-
-            printf("\n\nvotre score est %d", score_total);
-            printf("\nduree = %d", duree);
-        }
-
-
-        //RESULTAT DE LA PARTIE
-        if (score_total >= 20 && duree <= 120)
-        {
-            printf("\n\nVOUS AVEZ GAGNE LE NIVEAU 1 !!!"); //SI LE JOUEUR A FAIT 20 PERMUTATIONS DANS LE TEMPS IMPARTIE
-        }
-        else
-        {
-            printf("\n\n VOUS AVEZ PERDU");  //SI LE JOUEUR N'A PAS FAIT 20 PERMUTATIONS DANS LE TEMPS IMPARTIE
-        }
-
-    }
-
-    //-----------------------------NIVEAU 2----------------------------
-
-
-    if (niveau == 2)
-    {
-        printf("CREATION DU TABLEAU, VEUILLEZ PATIENTER\n");
-        Sleep(600); //attendre 600 ms
-
-        for ( i=0 ; i <TAILLE_L ; i++ ) // tant qu'on pas remplie toute les colonnes
-        {
-
-
-            for (j=0; j<TAILLE_C; j++) // tant qu'on est pas arriv� jusqu'� la fin de la ligne
-
-                tab1[i][j].symbole = 0; // remplir par des 0
-
-
-        }
-
-        for ( i=0 ; i <TAILLE_L ; i++ ) // tant qu'on pas remplie toute les colonnes
-
-        {
-
-            for (j=0; j<TAILLE_C; j++)
+            printf("\n\n 1) Rejouer le niveau %d", niveau);
+            printf("\n 2) Retour au menu");
+            printf("\n 3) Quitter");
+            if (res == PARTIE_GAGNEE && niveau < NB_NIVEAUX)
             {
-
-                // tant qu'on est pas arriv� jusqu'� la fin de la ligne
-
-                tab1[i][j].symbole=tabsymbole[i];
-
-                tab1[i][j].couleur=tabcouleur[i];
-
+                printf("\n 4) Niveau suivant (niveau %d)", niveau + 1);
+                choix = lire_entier("\n Votre choix (1-4) : ", 1, 4);
+            }
+            else
+            {
+                printf("\n");
+                choix = lire_entier("\n Votre choix (1-3) : ", 1, 3);
             }
 
-        }
-        //MELANGER LE TABLEAU
-
-
-
-
-        for ( i=0 ; i <TAILLE_L ; i++ ) // on se d�place dans le tableau
-        {
-            for (j=0; j<TAILLE_C; j++)
+            if (choix == 2)
             {
-                tab2[i][j] = tab1 [rand () %8][rand () %19]; // prend un symbole al�atoire dans le tableau
+                retour_menu = 1;
             }
-        }
-        debut_barre = 0;
-        for(i=0; i<TAILLE_L; i++) // toute les barres valent 0
-        {
-            for (j=debut_barre; j<19; j+=2)
+            else if (choix == 3)
             {
-                tab2[i][j].symbole = 0;
+                return 0;
             }
-            debut_barre = (debut_barre+1)%2; // soit 0 ou 1 pour les lignes pair on commence � 0 et pour les imapirs � 1
-        }
-
-        // TRAITEMENT DU TABLEAU CREER POUR QUE LE JOUEUR NE COMMENCE AVEC AUCUN ALIGEMENT
-
-        COMPARAISON_SCORE (tab2, &score_total, &k);
-
-        while (k == 1) //tant que la comparaison est vraie
-        {// cond
-            BOULE_TOMBE(tab2, tab1);
-            COMPARAISON_SCORE (tab2, &score_total, &k); // variables auxquelles ont fait appel //adresse du pointeur    //k verifie la comparaison
-        }
-        AFF_TABLEAU (tab2);
-
-        score_total = 0; //On r�initialise le score  du joueur � z�ro
-
-        int x = 0; // les coordonn�es nous permettant de faire la permutation inverse lorsque le joueur effectue une permutation non autoris�e
-        int y = 0;
-        int v = 0 ;
-        int w = 0;
-        char action;
-
-        duree=0;
-        time(&tdepart);
-
-
-        printf("\nvotre score est %d", score_total);
-        printf("\n\nduree = %d", duree);
-        system("PAUSE");
-
-        while ((score_total < 40) && (duree < 120)) //
-        {
-
-            AFF_TABLEAU(tab2);
-
-            PERMUTATION (tab2, &w, &v, &x, &y,&action);
-            if(action=='Q'){
-                goto menu;
-            } // permutation de boules
-
-            struct boule tampon2;
-
-            COMPARAISON_SCORE (tab2, &score_total, &k); //on compare les aligements du tableau pour voir si la permutation  est bonne
-
-            while( k != 1) //tant que la pemrutation est fausse
+            else if (choix == 4)
             {
-                tampon2= tab2[w][v];
-                tab2[w][v] =  tab2[x][y];
-                tab2[x][y] = tampon2;
-
-                AFF_TABLEAU (tab2);
-
-                printf("\nVotre pemutation n'engendre aucun n'alignement de 3 boules ou plus. \n Veuillez recommencer");
-
-                printf("votre score est %d", score_total);
-
-                PERMUTATION (tab2, &w, &v, &x, &y,&action);
-                if(action=='Q'){
-                goto menu;
-                }
-
-                COMPARAISON_SCORE (tab2, &score_total, &k);
-
+                niveau++;
             }
-
-
-            // La permutation est valide : COMPARAISON_SCORE vient deja de marquer
-            // les boules et de compter les points. On ne la rappelle PAS ici
-            // (sinon le score serait compte deux fois) : on fait tomber les boules.
-            while (k == 1) // si il y a un alignement
-        {
-            BOULE_TOMBE(tab2, tab1);
-            COMPARAISON_SCORE (tab2, &score_total, &k);
-        }
-
-
-
-            time(&tarrivee);// temps � la fin de la boucle
-            duree= difftime( tarrivee, tdepart); // nbrre de secondes ecoulees entre t1 et t2
-
-            printf("\n\nvotre score est %d", score_total);
-            printf("\nduree = %d", duree);
-        }
-
-
-        //RESULTAT DE LA PARTIE
-        if (score_total >= 40 && duree <= 120)
-        {
-            printf("\n\nVOUS AVEZ GAGNE LE NIVEAU 2 !!!"); //SI LE JOUEUR A FAIT 20 PERMUTATIONS DANS LE TEMPS IMPARTIE
-        }
-        else
-        {
-            printf("\n\n VOUS AVEZ PERDU");  //SI LE JOUEUR N'A PAS FAIT 20 PERMUTATIONS DANS LE TEMPS IMPARTIE
         }
     }
 
-    //------------------------NIVEAU 3-------------------------------------------------
-
-    if (niveau == 3)
-    {
-        printf("CREATION DU TABLEAU, VEUILLEZ PATIENTER\n");
-        Sleep(600); //attendre 600 ms
-
-        for ( i=0 ; i <TAILLE_L ; i++ ) // tant qu'on pas remplie toute les colonnes
-        {
-
-
-            for (j=0; j<TAILLE_C; j++) // tant qu'on est pas arriv� jusqu'� la fin de la ligne
-
-                tab1[i][j].symbole = 0; // remplir par des 0
-
-
-        }
-
-        for ( i=0 ; i <TAILLE_L ; i++ ) // tant qu'on pas remplie toute les colonnes
-
-        {
-
-            for (j=0; j<TAILLE_C; j++)
-            {
-
-                // tant qu'on est pas arriv� jusqu'� la fin de la ligne
-
-                tab1[i][j].symbole=tabsymbole[i];
-
-                tab1[i][j].couleur=tabcouleur[i];
-
-            }
-
-        }
-        //MELANGER LE TABLEAU
-
-
-
-
-        for ( i=0 ; i <TAILLE_L ; i++ ) // on se d�place dans le tableau
-        {
-            for (j=0; j<TAILLE_C; j++)
-            {
-                tab2[i][j] = tab1 [rand () %8][rand () %19]; // prend un symbole al�atoire dans le tableau
-            }
-        }
-        debut_barre = 0;
-        for(i=0; i<TAILLE_L; i++) // toute les barres valent 0
-        {
-            for (j=debut_barre; j<19; j+=2)
-            {
-                tab2[i][j].symbole = 0;
-            }
-            debut_barre = (debut_barre+1)%2; // soit 0 ou 1 pour les lignes pair on commence � 0 et pour les imapirs � 1
-        }
-
-        // TRAITEMENT DU TABLEAU CREER POUR QUE LE JOUEUR NE COMMENCE AVEC AUCUN ALIGEMENT
-
-        COMPARAISON_SCORE (tab2, &score_total, &k);
-
-        while (k == 1) //tant que la comparaison est vraie
-        {// cond
-            BOULE_TOMBE(tab2, tab1);
-            COMPARAISON_SCORE (tab2, &score_total, &k); // variables auxquelles ont fait appel //adresse du pointeur    //k verifie la comparaison
-        }
-        AFF_TABLEAU (tab2);
-
-        score_total = 0; //On r�initialise le score  du joueur � z�ro
-
-        int x = 0; // les coordonn�es nous permettant de faire la permutation inverse lorsque le joueur effectue une permutation non autoris�e
-        int y = 0;
-        int v = 0 ;
-        int w = 0;
-        char action;
-
-        duree=0;
-        time(&tdepart);
-
-
-        printf("\nvotre score est %d", score_total);
-        printf("\n\nduree = %d", duree);
-        system("PAUSE");
-
-        while ((score_total < 80) && (duree < 120)) //
-        {
-
-            AFF_TABLEAU(tab2);
-
-            PERMUTATION (tab2, &w, &v, &x, &y,&action);
-            if(action=='Q'){
-                goto menu;
-            } // permutation de boules
-
-            struct boule tampon2;
-
-            COMPARAISON_SCORE (tab2, &score_total, &k); //on compare les aligements du tableau pour voir si la permutation  est bonne
-
-            while( k != 1) //tant que la pemrutation est fausse
-            {
-                tampon2= tab2[w][v];
-                tab2[w][v] =  tab2[x][y];
-                tab2[x][y] = tampon2;
-
-                AFF_TABLEAU (tab2);
-
-                printf("\nVotre pemutation n'engendre aucun n'alignement de 3 boules ou plus. \n Veuillez recommencer");
-
-                printf("votre score est %d", score_total);
-
-                PERMUTATION (tab2, &w, &v, &x, &y,&action);
-                if(action=='Q'){
-                goto menu;
-                }
-
-                COMPARAISON_SCORE (tab2, &score_total, &k);
-
-            }
-
-
-            // La permutation est valide : COMPARAISON_SCORE vient deja de marquer
-            // les boules et de compter les points. On ne la rappelle PAS ici
-            // (sinon le score serait compte deux fois) : on fait tomber les boules.
-            while (k == 1) // si il y a un alignement
-        {
-            BOULE_TOMBE(tab2, tab1);
-            COMPARAISON_SCORE (tab2, &score_total, &k);
-        }
-
-
-
-            time(&tarrivee);// temps � la fin de la boucle
-            duree= difftime( tarrivee, tdepart); // nbrre de secondes ecoulees entre t1 et t2
-
-            printf("\n\nvotre score est %d", score_total);
-            printf("\nduree = %d", duree);
-        }
-
-
-        //RESULTAT DE LA PARTIE
-        if (score_total >= 80 && duree <= 120)
-        {
-            printf("\n\nVOUS AVEZ GAGNE LE NIVEAU 4 !!!"); //SI LE JOUEUR A FAIT 20 PERMUTATIONS DANS LE TEMPS IMPARTIE
-        }
-        else
-        {
-            printf("\n\n VOUS AVEZ PERDU");  //SI LE JOUEUR N'A PAS FAIT 20 PERMUTATIONS DANS LE TEMPS IMPARTIE
-        }
-    }
-    }
     return 0;
 }
 
 
-
-void COULEUR (int texte, int fond)
+/* Joue un niveau complet (sur grille_chargee si elle n'est pas NULL).
+   Renvoie gagne, perdu ou abandon (Q). */
+enum resultat jouer_niveau (int niveau, int objectif, int duree_max, struct boule grille_chargee[8][19])
 {
+    struct boule tab1[8][19]; // reserve de boules (une ligne par symbole)
+    struct boule tab2[8][19]; // grille de jeu
+    struct boule tampon;
+    char message[TAILLE_MESSAGE] = "";
+    int score_total = 0;
+    int score_avant;
+    int k;
+    int l1, c1, l2, c2;
+    int ecoule;
+    time_t debut;
+    time_t debut_pause;
+    enum saisie saisie;
 
-//0=noir 15=blanc
-//1=bleu fonc�, 2=vert fonc�, 3=turquoise fonc�, 4=rouge fonc�, 5=violet fonc�
-//6=vert kaki, 7=gris clair, 8=gris fonc�
-//9=bleu fluo, 10=vert fluo, 11=turquoise fluo, 12=rouge fluo, 13=violet fluo
-//14=jaune
+    printf("\n CREATION DU TABLEAU, VEUILLEZ PATIENTER\n");
+    CREER_TABLEAU(tab1, tab2);
+    if (grille_chargee != NULL)
+    {
+        memcpy(tab2, grille_chargee, sizeof tab2);
+        ENLEVER_ALIGNEMENTS(tab2, tab1);
+    }
 
-    HANDLE H = GetStdHandle(STD_OUTPUT_HANDLE);
-    SetConsoleTextAttribute(H,fond*16+texte);
+    debut = time(NULL);
+
+    for (;;)
+    {
+        ecoule = (int) difftime(time(NULL), debut);
+
+        if (score_total >= objectif || ecoule >= duree_max)
+        {
+            break;
+        }
+
+        EFFACER_ECRAN();
+        AFF_ENTETE(niveau, score_total, objectif, duree_max - ecoule);
+        AFF_TABLEAU(tab2);
+        if (message[0] != '\0')
+        {
+            printf("\n\n %s", message);
+        }
+        printf("\n\n Boules a permuter (ex : B1 D1), S = sauvegarder, Q = quitter : ");
+
+        message[0] = '\0';
+        saisie = LIRE_COUP(&l1, &c1, &l2, &c2, message);
+
+        if (saisie == COUP_QUITTER)
+        {
+            return PARTIE_ABANDONNEE;
+        }
+        if (saisie == COUP_SAUVEGARDER) // le chronometre est en pause pendant la sauvegarde
+        {
+            debut_pause = time(NULL);
+            SAUVEGARDE(tab2);
+            ATTENDRE_ENTREE();
+            debut += time(NULL) - debut_pause;
+            continue;
+        }
+
+        // le temps est verifie apres chaque saisie, meme invalide
+        if (difftime(time(NULL), debut) >= duree_max)
+        {
+            break;
+        }
+
+        if (saisie == COUP_INVALIDE)
+        {
+            continue;
+        }
+
+        // permutation des deux boules
+        tampon = tab2[l1][c1];
+        tab2[l1][c1] = tab2[l2][c2];
+        tab2[l2][c2] = tampon;
+
+        score_avant = score_total;
+        COMPARAISON_SCORE(tab2, &score_total, &k);
+
+        if (k != 1) // pas d'alignement : on annule la permutation
+        {
+            tampon = tab2[l1][c1];
+            tab2[l1][c1] = tab2[l2][c2];
+            tab2[l2][c2] = tampon;
+            snprintf(message, TAILLE_MESSAGE,
+                     "Cette permutation ne forme aucun alignement de 3 boules. Essayez encore.");
+            continue;
+        }
+
+        // les boules tombent jusqu'a ce qu'il n'y ait plus d'alignement ;
+        // le chronometre est mis en pause pendant l'animation
+        debut_pause = time(NULL);
+        animation_active = 1;
+        do
+        {
+            BOULE_TOMBE(tab2, tab1);
+            COMPARAISON_SCORE(tab2, &score_total, &k);
+        }
+        while (k == 1);
+        animation_active = 0;
+        debut += time(NULL) - debut_pause;
+
+        snprintf(message, TAILLE_MESSAGE, "Bien joue ! +%d points", score_total - score_avant);
+    }
+
+    //RESULTAT DE LA PARTIE
+    ecoule = (int) difftime(time(NULL), debut);
+    EFFACER_ECRAN();
+    AFF_ENTETE(niveau, score_total, objectif, duree_max - ecoule);
+    AFF_TABLEAU(tab2);
+
+    if (score_total >= objectif)
+    {
+        printf("\n\n VOUS AVEZ GAGNE LE NIVEAU %d !!!", niveau);
+        return PARTIE_GAGNEE;
+    }
+
+    printf("\n\n TEMPS ECOULE : VOUS AVEZ PERDU (%d / %d points)", score_total, objectif);
+    return PARTIE_PERDUE;
 }
 
-void AFF_TABLEAU (struct boule tab2[8][19])
+
+/* Remplit la reserve tab1 et cree une grille de jeu sans alignement de depart. */
+void CREER_TABLEAU (struct boule tab1[8][19], struct boule tab2[8][19])
 {
-    int i,j;
-    printf("\n                     1 1 1 1 1 1 1 1 1 1   ");
-    printf("\n   1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9   ");
+    char tabsymbole[]= {'\xA9','\xB6','\xF8','\x24','\x26','\x40','\x80','\xA5'};
+    int tabcouleur[]= {1,2,4,9,10,11,13,0};
+    int i, j;
 
-    for ( i=0 ; i < TAILLE_L  ; i++ )
+    for (i = 0; i < TAILLE_L; i++) // une ligne de la reserve = un symbole
     {
-        printf("\n");
-
-        if (i%2==0) // lignes impaires pour l'affichage mais lignes paires sur la grille
+        for (j = 0; j < TAILLE_C; j++)
         {
-            printf("  ");
-
-            for (j=1; j<TAILLE_C; j=j+2) // on commence � la case du premeier symbole jusqu'� taille-1 , de 2 en 2
-            {
-                if (tab2[i][j].symbole == '1') //
-                {
-                    printf(" |  ");
-                }
-                else
-                {
-                    COULEUR(tab2[i][j].couleur,15);
-                    printf(" | %c", tab2[i][j].symbole);
-                    COULEUR(0,15);
-                }
-            }
-
-            printf(" |   %d",i+1 );
+            tab1[i][j].symbole = tabsymbole[i];
+            tab1[i][j].couleur = tabcouleur[i];
         }
-        else
+    }
+
+    for (i = 0; i < TAILLE_L; i++) //MELANGER LE TABLEAU
+    {
+        for (j = 0; j < TAILLE_C; j++)
         {
-            printf(" | ");
-            COULEUR(0,15);
-
-            for (j=0; j<TAILLE_C; j=j+2)
+            if ((i + j) % 2 == 0) // case "barre" de la quinconce
             {
-                if (tab2[i][j].symbole == '1') // si il y une boule �xplos�e
-                {
-                    printf("  | ");
-                }
-                else
-                {
-                    COULEUR(tab2[i][j].couleur,15);
-
-                    printf("%c | ", tab2[i][j].symbole);
-                    COULEUR(0,15);
-                }
+                tab2[i][j].symbole = 0;
+                tab2[i][j].couleur = TEXTE;
             }
-            printf("%d",i+1 );
+            else
+            {
+                tab2[i][j] = tab1[rand() % TAILLE_L][rand() % TAILLE_C];
+            }
         }
+    }
+
+    ENLEVER_ALIGNEMENTS(tab2, tab1);
+}
+
+
+/* Le joueur ne doit commencer avec aucun alignement (sans animation ni points). */
+void ENLEVER_ALIGNEMENTS (struct boule tab2[8][19], struct boule tab1[8][19])
+{
+    int k;
+    int score_ignore = 0;
+
+    animation_active = 0;
+    COMPARAISON_SCORE(tab2, &score_ignore, &k);
+    while (k == 1)
+    {
+        BOULE_TOMBE(tab2, tab1);
+        COMPARAISON_SCORE(tab2, &score_ignore, &k);
     }
 }
 
 
-//-----------------       FONCTION COMPARAISON        --------------------------------------------
-//
-// La grille est "en quinconce" : une case (i, j) contient une boule seulement
-// si i + j est impair. Les autres cases sont des barres (symbole == 0).
-//
-//   - voisin horizontal  : (i, j+2)    -> direction "-"
-//   - voisin en haut a droite : (i-1, j+1) -> direction "/"
-//   - voisin en bas a droite  : (i+1, j+1) -> direction "\"
-//
+void AFF_REGLES (void)
+{
+    EFFACER_ECRAN();
+    printf("\n REGLES DU JEU\n");
+    printf("\n La grille de jeu contient 8 lignes composees chacune, alternativement, de 9 et 10 boules.");
+    printf("\n\n Pour jouer, selectionnez deux boules qui se touchent : sur la meme ligne,");
+    printf("\n ou en diagonale sur la ligne du dessus ou du dessous.");
+    printf("\n\n Si en les permutant il se forme au moins une ligne (horizontale ou diagonale)");
+    printf("\n de 3 boules de meme symbole, la permutation est acceptee. Ces boules sont supprimees,");
+    printf("\n les boules situees au-dessus tombent et les cases vides sont remplies par d'autres boules.");
+    printf("\n\n Chaque boule supprimee rapporte 1 point. Atteignez l'objectif du niveau avant la fin du temps.");
+    printf("\n\n SAISIE : tapez la colonne (lettre) puis la ligne (chiffre) des deux boules,");
+    printf("\n par exemple  B1 D1  ou  c2 d3.\n S sauvegarde la grille, Q revient au menu.\n");
+    ATTENDRE_ENTREE();
+}
+
+
+/* Ligne d'etat toujours visible au-dessus de la grille. */
+void AFF_ENTETE (int niveau, int score, int objectif, int temps_restant)
+{
+    if (temps_restant < 0)
+    {
+        temps_restant = 0;
+    }
+    printf("\n  NIVEAU %d   |   SCORE : %d / %d   |   TEMPS RESTANT : %d s\n",
+           niveau, score, objectif, temps_restant);
+}
+
+
+void AFF_TABLEAU (struct boule tab2[8][19])
+{
+    int i, j;
+
+    // une colonne = 2 caracteres, chaque boule est sous sa lettre
+    printf("\n     ");
+    for (j = 0; j < TAILLE_C; j++)
+    {
+        printf("%c ", 'A' + j);
+    }
+
+    for (i = 0; i < TAILLE_L; i++)
+    {
+        printf("\n  %d  ", i + 1);
+        for (j = 0; j < TAILLE_C; j++)
+        {
+            if (tab2[i][j].symbole == 0 || tab2[i][j].symbole == '1') // barre ou boule explosee
+            {
+                printf("  ");
+            }
+            else
+            {
+                COULEUR(tab2[i][j].couleur, FOND);
+                AFFICHER_SYMBOLE(tab2[i][j].symbole);
+                COULEUR(TEXTE, FOND);
+                printf(" ");
+            }
+        }
+        printf(" %d", i + 1);
+    }
+    printf("\n");
+    fflush(stdout);
+}
+
+//-----------------       DETECTION DES ALIGNEMENTS        --------------------------------------------
+
 // Principe : pour chaque direction on parcourt les "series" de boules identiques
 // et on MARQUE (dans un tableau a part) celles qui forment une serie de 3 ou plus.
 // On ne touche a la grille qu'a la fin, une fois toutes les directions lues :
@@ -718,6 +524,7 @@ void COMPARAISON_SCORE (struct boule tab2[TAILLE_L][TAILLE_C], int *score_total,
 
 }
 
+
 void BOULE_TOMBE (  struct boule tab2[8][19], struct boule tab1[8][19])
 {
     int i,j;
@@ -733,25 +540,26 @@ void BOULE_TOMBE (  struct boule tab2[8][19], struct boule tab1[8][19])
             if ( tab2[i][j].symbole == '1') //Si il y a un vide
             {
 
-                //Faire tomber la boule � droite
+                //Faire tomber la boule a droite
                 lignetombe = i;
                 colonnetombe = j;
                 while (lignetombe != 0 && colonnetombe != TAILLE_C-1) //tant que la case qui est au dessus est vide chercher la case encore auddessus, se placer sur la case encore au dessus sauf qi on a atteint la fin du tableau
                 {
-                    tab2[lignetombe][colonnetombe] = tab2[lignetombe-1][colonnetombe+1]; // la boule qui �tait au dessus a droite du vide descend
+                    tab2[lignetombe][colonnetombe] = tab2[lignetombe-1][colonnetombe+1]; // la boule qui etait au dessus a droite du vide descend
                     tab2[lignetombe-1][colonnetombe+1].symbole = '1' ; //Le vide monte en haut a droite
-                    lignetombe -- ; //On change les indices tant qu'on est pas arriv� sur bord haut ou bord droit du tableau
+                    lignetombe -- ; //On change les indices tant qu'on est pas arrive sur bord haut ou bord droit du tableau
                     colonnetombe ++ ;
-
-                    //Animation des boules qui tombent
-                    Sleep(150);
-                    system("cls"); //Efface TABLEAU
-
-                    AFF_TABLEAU(tab2);
                 }
                 //QUAND ON EST ARRIVE A UN BORD DU TABLEAU (EN HAUT ou A DROITE), ON FAIT APPARAITRE UNE NOUVELLE BOULE A LA PLACE DU VIDE
-                tab2[lignetombe][colonnetombe] = tab1 [rand () %8][rand() %19]; //On tire une boule al�atoirement dans le tab1
+                tab2[lignetombe][colonnetombe] = tab1 [rand () %8][rand() %19]; //On tire une boule aleatoirement dans le tab1
 
+                //Animation : une image par boule qui tombe
+                if (animation_active)
+                {
+                    EFFACER_ECRAN();
+                    AFF_TABLEAU(tab2);
+                    ATTENDRE_MS(120);
+                }
             }
 
         }
@@ -759,6 +567,205 @@ void BOULE_TOMBE (  struct boule tab2[8][19], struct boule tab1[8][19])
 
     }
 
+}
+
+
+/* ------------------------- COUCHE PLATEFORME ------------------------- */
+
+#ifdef _WIN32
+
+void COULEUR (int texte, int fond)
+{
+//0=noir 15=blanc
+//1=bleu fonce, 2=vert fonce, 3=turquoise fonce, 4=rouge fonce, 5=violet fonce
+//6=vert kaki, 7=gris clair, 8=gris fonce
+//9=bleu fluo, 10=vert fluo, 11=turquoise fluo, 12=rouge fluo, 13=violet fluo
+//14=jaune
+    HANDLE H = GetStdHandle(STD_OUTPUT_HANDLE);
+    SetConsoleTextAttribute(H,fond*16+texte);
+}
+
+void EFFACER_ECRAN (void)
+{
+    system("cls");
+}
+
+void ATTENDRE_MS (int ms)
+{
+    Sleep(ms);
+}
+
+void AFFICHER_SYMBOLE (int symbole)
+{
+    putchar(symbole); // la console Windows utilise la page de code 850
+}
+
+#else
+
+/* Convertit une couleur de console Windows (0-15) en code ANSI. */
+static int COULEUR_ANSI (int c)
+{
+    int base = ((c & 4) ? 1 : 0) | ((c & 2) ? 2 : 0) | ((c & 1) ? 4 : 0);
+    return base + ((c & 8) ? 60 : 0);
+}
+
+void COULEUR (int texte, int fond)
+{
+    printf("\033[%d;%dm", 30 + COULEUR_ANSI(texte), 40 + COULEUR_ANSI(fond));
+}
+
+void EFFACER_ECRAN (void)
+{
+    printf("\033[2J\033[H");
+    fflush(stdout);
+}
+
+void ATTENDRE_MS (int ms)
+{
+    struct timespec t;
+    fflush(stdout);
+    t.tv_sec = ms / 1000;
+    t.tv_nsec = (long) (ms % 1000) * 1000000L;
+    nanosleep(&t, NULL);
+}
+
+/* Les symboles sont en page de code 850 : on les traduit en UTF-8. */
+void AFFICHER_SYMBOLE (int symbole)
+{
+    switch ((unsigned char) symbole)
+    {
+    case 0xA9: fputs("\xC2\xAE", stdout); break; // (R)
+    case 0xB6: fputs("\xC3\x82", stdout); break; // A circonflexe
+    case 0xF8: fputs("\xC2\xB0", stdout); break; // degre
+    case 0x80: fputs("\xC3\x87", stdout); break; // C cedille
+    case 0xA5: fputs("\xC3\x91", stdout); break; // N tilde
+    default:   putchar(symbole);           break;
+    }
+}
+
+#endif
+
+void INIT_CONSOLE (void)
+{
+    COULEUR(TEXTE, FOND); //fond blanc, texte noir
+    EFFACER_ECRAN();
+}
+
+void RESTAURER_CONSOLE (void)
+{
+#ifdef _WIN32
+    COULEUR(7, 0);
+#else
+    printf("\033[0m");
+#endif
+    printf("\n");
+    fflush(stdout);
+}
+
+
+/* ------------------------------ SAISIE ------------------------------ */
+
+void ATTENDRE_ENTREE (void)
+{
+    char ligne[64];
+    printf("\n Appuyez sur Entree pour continuer...");
+    lire_ligne(ligne, sizeof ligne);
+}
+
+/* Lit une case "B3" a partir de *p. Renvoie 1 si la lecture a reussi. */
+static int LIRE_CASE (const char **p, int *ligne, int *colonne)
+{
+    const char *s = *p;
+    int n = 0;
+
+    while (*s != '\0' && !isalnum((unsigned char) *s)) // separateurs : espace, tiret, virgule...
+    {
+        s++;
+    }
+    if (!isalpha((unsigned char) *s))
+    {
+        return 0;
+    }
+    *colonne = toupper((unsigned char) *s) - 'A';
+    s++;
+    if (!isdigit((unsigned char) *s))
+    {
+        return 0;
+    }
+    while (isdigit((unsigned char) *s))
+    {
+        if (n < 100)
+        {
+            n = n * 10 + (*s - '0');
+        }
+        s++;
+    }
+    *ligne = n - 1;
+    *p = s;
+    return 1;
+}
+
+static int EST_UNE_BOULE (int ligne, int colonne)
+{
+    return ligne >= 0 && ligne < TAILLE_L && colonne >= 0 && colonne < TAILLE_C
+           && (ligne + colonne) % 2 == 1;
+}
+
+/* Lit un coup du type "B1 D1". Tout est verifie avant d'acceder a la grille. */
+enum saisie LIRE_COUP (int *l1, int *c1, int *l2, int *c2, char *message)
+{
+    char ligne[64];
+    const char *p = ligne;
+    int dl, dc;
+
+    if (!lire_ligne(ligne, sizeof ligne))
+    {
+        snprintf(message, TAILLE_MESSAGE, "Saisie trop longue.");
+        return COUP_INVALIDE;
+    }
+
+    while (isspace((unsigned char) *p))
+    {
+        p++;
+    }
+    if (p[0] != '\0' && (p[1] == '\0' || isspace((unsigned char) p[1])))
+    {
+        if (toupper((unsigned char) p[0]) == 'Q')
+        {
+            return COUP_QUITTER;
+        }
+        if (toupper((unsigned char) p[0]) == 'S')
+        {
+            return COUP_SAUVEGARDER;
+        }
+    }
+
+    if (!LIRE_CASE(&p, l1, c1) || !LIRE_CASE(&p, l2, c2))
+    {
+        snprintf(message, TAILLE_MESSAGE,
+                 "Saisie non comprise. Tapez la colonne puis la ligne de deux boules, ex : B1 D1");
+        return COUP_INVALIDE;
+    }
+    if (!EST_UNE_BOULE(*l1, *c1))
+    {
+        snprintf(message, TAILLE_MESSAGE, "Il n'y a pas de boule en %c%d.", 'A' + *c1, *l1 + 1);
+        return COUP_INVALIDE;
+    }
+    if (!EST_UNE_BOULE(*l2, *c2))
+    {
+        snprintf(message, TAILLE_MESSAGE, "Il n'y a pas de boule en %c%d.", 'A' + *c2, *l2 + 1);
+        return COUP_INVALIDE;
+    }
+
+    dl = abs(*l2 - *l1);
+    dc = abs(*c2 - *c1);
+    if (!((dl == 0 && dc == 2) || (dl == 1 && dc == 1))) // voisines dans la quinconce
+    {
+        snprintf(message, TAILLE_MESSAGE,
+                 "Les boules %c%d et %c%d ne se touchent pas.", 'A' + *c1, *l1 + 1, 'A' + *c2, *l2 + 1);
+        return COUP_INVALIDE;
+    }
+    return COUP_VALIDE;
 }
 
 
@@ -953,71 +960,4 @@ int CHARGEMENT (struct boule tab2[8][19])
 
     memcpy(tab2, lu, sizeof lu); // tout est valide : on remplace la grille
     return 1;
-}
-
-
-void PERMUTATION (struct boule tab2[8][19], int *w, int *v, int *x, int *y,char *action)    //ICI ON UTILISE DES POINTEURS CAR ON A BESOIN DE RETOURNER PLUSIEURS VALEURS
-{
-    int ligneboule1 = 0;
-    int colonneboule1 = 0;
-    int colonneboule2 = 0;
-    int ligneboule2 = 0;
-    int valide = 0;
-
-    // VOULEZ VOUS CONTINUER DE JOUER ? C = continuer, Q = QUITTER
-    *action = lire_choix("\n\n Que voulez vous faire ?\n C: CONTINUER\n Q: QUITTER\n", "CQ");
-    if(*action=='Q')
-    {
-        SAUVEGARDE(tab2);
-        return; // aucune boule choisie : on ne touche pas aux coordonnees (*v, *w, *x, *y)
-    }
-
-    printf("\n\n Quelles boules souhaitez vous permuter? \n ");
-
-    // Premiere boule : lire_entier garantit des bornes correctes AVANT de lire tab2
-    do
-    {
-        colonneboule1 = lire_entier("\n la premiere boule :  \n colonne : \n ", 1, TAILLE_C);
-        ligneboule1 = lire_entier("\n la premiere boule :  \n ligne : \n ", 1, TAILLE_L);
-
-        valide = tab2[ligneboule1-1][colonneboule1-1].symbole != 0;
-        if (!valide)
-        {
-            printf("\n Cette case est une barre, choisissez une boule.\n");
-        }
-    }
-    while (!valide);
-
-    // Deuxieme boule : une boule voisine de la premiere, differente de la premiere
-    do
-    {
-        colonneboule2 = lire_entier("\n la deuxieme boule :  \n colonne :  \n ", 1, TAILLE_C);
-        ligneboule2 = lire_entier("\n la deuxieme boule :  \n ligne :  \n ", 1, TAILLE_L);
-
-        valide = tab2[ligneboule2-1][colonneboule2-1].symbole != 0
-                 && abs(colonneboule2 - colonneboule1) <= 2
-                 && abs(ligneboule2 - ligneboule1) <= 1
-                 && !(colonneboule2 == colonneboule1 && ligneboule2 == ligneboule1);
-        if (!valide)
-        {
-            printf("\n Choisissez une boule voisine de la premiere (et pas la meme).\n");
-        }
-    }
-    while (!valide);
-
-    colonneboule1 = colonneboule1-1;
-    ligneboule1 = ligneboule1-1;
-    colonneboule2 = colonneboule2-1;
-    ligneboule2 = ligneboule2-1;
-
-    struct boule tampon;
-
-    tampon= tab2[ligneboule1][colonneboule1];
-    tab2[ligneboule1][colonneboule1] =  tab2[ligneboule2][colonneboule2];
-    tab2[ligneboule2][colonneboule2] = tampon;
-
-    *v = colonneboule1; //cooordonnees des boules qu'on doit permuter v : colonne de la premiere boule w : ligne premier boule etc
-    *w = ligneboule1;
-    *y = colonneboule2;
-    *x = ligneboule2;
 }
